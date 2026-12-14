@@ -17,6 +17,7 @@ MAX_FILE_MB = int(os.getenv("MAX_FILE_MB", "1900" if API_SERVER else "49"))
 MAX_CONCURRENT = int(os.getenv("MAX_CONCURRENT", "3"))
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MIN", "5"))
 PROXY = os.getenv("PROXY") or None
+POT_URL = os.getenv("POT_URL", "").strip()
 COOKIES_DIR = Path(os.getenv("COOKIES_DIR", "cookies"))
 TMP_DIR = Path(os.getenv("TMP_DIR", "tmp"))
 DB_PATH = os.getenv("DB_PATH", "data/bot.db")

@@ -9,14 +9,21 @@ services:
     volumes:
       - tgapi:/var/lib/telegram-bot-api
 
+  pot:
+    image: brainicism/bgutil-ytdlp-pot-provider
+    init: true
+    restart: always
+
   bot:
     build: .
     restart: always
     env_file: .env
     environment:
       LOCAL_API_URL: http://telegram-bot-api:8081
+      POT_URL: http://pot:4416
     depends_on:
       - telegram-bot-api
+      - pot
     volumes:
       - ./data:/app/data
       - ./cookies:/app/cookies

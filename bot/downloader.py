@@ -86,7 +86,10 @@ def classify(msg: str) -> str:
         return "blocked"
     if re.search(r"age[- ]restrict|confirm your age|verify your age|inappropriate for some", m):
         return "age"
-    if any(s in m for s in ("private", "login", "log in", "sign in", "cookies", "authentication", "empty media response")):
+    if any(s in m for s in (
+        "private", "login", "log in", "sign in", "cookies", "authentication",
+        "empty media response", "login_required", "checkpoint", "redirected to login",
+    )):
         return "private"
     if any(s in m for s in ("not available in your country", "geo", "in your country")):
         return "geo"
@@ -117,6 +120,10 @@ def _base_opts(url: str) -> dict:
         "restrictfilenames": True,
         "format_sort": ["res", "ext:mp4:m4a"],
     }
+    if platform == "youtube" and config.POT_URL:
+        o["extractor_args"] = {
+            "youtubepot-bgutilhttp": {"base_url": [config.POT_URL]},
+        }
     cookie = _cookie_file(platform)
     if cookie:
         o["cookiefile"] = str(cookie)
@@ -125,16 +132,34 @@ def _base_opts(url: str) -> dict:
     return o
 
 
+def _run_ytdlp(url: str, opts: dict, *, download: bool) -> dict | None:
+    """Run yt-dlp and retry YouTube bot-checks once with alternative clients."""
+    def _exec(o: dict) -> dict | None:
+        try:
+            with yt_dlp.YoutubeDL(o) as y:
+                return y.extract_info(url, download=download)
+        except YtdlpError as e:
+            raise DownloadError(classify(str(e)), str(e)) from e
+        except Exception as e:
+            raise DownloadError("failed", str(e)) from e
+
+    try:
+        return _exec(opts)
+    except DownloadError as e:
+        if e.code != "blocked" or detect_platform(url) != "youtube":
+            raise
+        log.info("YouTube blocked default client, retrying with tv/android_vr")
+        retry_opts = dict(opts)
+        ext_args = dict(opts.get("extractor_args") or {})
+        ext_args["youtube"] = {"player_client": ["tv", "android_vr"]}
+        retry_opts["extractor_args"] = ext_args
+        return _exec(retry_opts)
+
+
 def _probe_sync(url: str) -> Probe:
     opts = _base_opts(url)
     opts.update(skip_download=True, noplaylist=True)
-    try:
-        with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(url, download=False)
-    except YtdlpError as e:
-        raise DownloadError(classify(str(e)), str(e)) from e
-    except Exception as e:
-        raise DownloadError("failed", str(e)) from e
+    info = _run_ytdlp(url, opts, download=False) or {}
     if info.get("_type") == "playlist":
         entries = [e for e in info.get("entries") or [] if e]
         info = entries[0] if entries else info
@@ -166,13 +191,7 @@ def _ytdlp_download(url: str, quality: str, workdir: Path) -> tuple[list[Path], 
     else:
         sort = ["res", "ext:mp4:m4a"] if quality == "best" else [f"res:{int(quality)}", "ext:mp4:m4a"]
         opts.update(format="bv*+ba/b", format_sort=sort, merge_output_format="mp4")
-    try:
-        with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(url, download=True)
-    except YtdlpError as e:
-        raise DownloadError(classify(str(e)), str(e)) from e
-    except Exception as e:
-        raise DownloadError("failed", str(e)) from e
+    info = _run_ytdlp(url, opts, download=True)
     files = _collect(workdir)
     if not files:
         raise DownloadError("too_large", "no output (max_filesize?)")
@@ -273,7 +292,10 @@ async def _fetch(url: str, quality: str, workdir: Path) -> list[Media]:
             shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
         try:
             files = await asyncio.to_thread(_gallery_download, url, workdir)
-        except DownloadError:
+        except DownloadError as second:
+            log.info("gallery-dl failed (%s): %s", second.code, second.detail[:200])
+            if first.code == "failed" and second.code != "failed":
+                raise second
             raise first
     return _to_media(files, title)
 

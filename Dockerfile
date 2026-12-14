@@ -7,4 +7,4 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY bot ./bot
-CMD ["sh", "-c", "pip install -U -q 'yt-dlp[default,curl-cffi]' gallery-dl shazamio || true; exec python -m bot.main"]
+CMD ["sh", "-c", "pip install -U -q 'yt-dlp[default,curl-cffi]' bgutil-ytdlp-pot-provider gallery-dl shazamio || true; exec python -m bot.main"]
