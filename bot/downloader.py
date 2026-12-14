@@ -139,7 +139,7 @@ def _probe_sync(url: str) -> Probe:
         entries = [e for e in info.get("entries") or [] if e]
         info = entries[0] if entries else info
     heights = sorted({
-        f["height"] for f in info.get("formats") or []
+        min(f["height"], f.get("width") or f["height"]) for f in info.get("formats") or []
         if f.get("height") and f.get("vcodec") not in (None, "none")
     })
     return Probe(
@@ -164,12 +164,8 @@ def _ytdlp_download(url: str, quality: str, workdir: Path) -> tuple[list[Path], 
             postprocessors=[{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}],
         )
     else:
-        if quality == "best":
-            fmt = "bv*+ba/b"
-        else:
-            h = int(quality)
-            fmt = f"bv*[height<={h}]+ba/b[height<={h}]/b"
-        opts.update(format=fmt, merge_output_format="mp4")
+        sort = ["res", "ext:mp4:m4a"] if quality == "best" else [f"res:{int(quality)}", "ext:mp4:m4a"]
+        opts.update(format="bv*+ba/b", format_sort=sort, merge_output_format="mp4")
     try:
         with yt_dlp.YoutubeDL(opts) as y:
             info = y.extract_info(url, download=True)

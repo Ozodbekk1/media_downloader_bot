@@ -12,6 +12,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
+    ErrorEvent,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -39,7 +40,6 @@ log = logging.getLogger(__name__)
 router = Router()
 
 SEM = asyncio.Semaphore(config.MAX_CONCURRENT)
-PENDING: dict[str, tuple[str, float]] = {}
 BUSY: set[int] = set()
 RATE: dict[int, deque] = defaultdict(deque)
 
@@ -221,21 +221,16 @@ async def handle_url(bot: Bot, m: Message, url: str, lang: str):
     if mx > 1080 or not choices:
         choices.append("best")
 
-    now = time.time()
-    for k in [k for k, (_, ts) in PENDING.items() if now - ts > 3600]:
-        PENDING.pop(k, None)
-    token = uuid.uuid4().hex[:10]
-    PENDING[token] = (url, now)
+    token = token_for(url)
+    await db.link_put(token, url)
 
     def label(q: str) -> str:
         return f"📹 {t(lang, 'best')}" if q == "best" else f"📹 {q}p"
 
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=label(q), callback_data=f"dl:{token}:{q}") for q in choices],
-            [InlineKeyboardButton(text="🎵 MP3", callback_data=f"dl:{token}:mp3")],
-        ]
-    )
+    btns = [InlineKeyboardButton(text=label(q), callback_data=f"dl:{token}:{q}") for q in choices]
+    rows = [btns[i : i + 3] for i in range(0, len(btns), 3)]
+    rows.append([InlineKeyboardButton(text="🎵 MP3", callback_data=f"dl:{token}:mp3")])
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
     meta = " · ".join(x for x in (html.escape(info.uploader), fmt_duration(info.duration)) if x)
     await safe_edit(
         status, t(lang, "pick", title=html.escape(info.title[:150]) or "—", meta=meta), reply_markup=kb
@@ -243,6 +238,17 @@ async def handle_url(bot: Bot, m: Message, url: str, lang: str):
 
 
 # ---------- handlers ----------
+
+@router.error()
+async def on_error(event: ErrorEvent):
+    log.error("handler crashed: %r", event.exception, exc_info=event.exception)
+    cq = event.update.callback_query
+    if cq:
+        try:
+            await cq.answer(t("en", "e_failed"), show_alert=True)
+        except Exception:
+            pass
+
 
 @router.message(Command("start", "help"))
 async def cmd_start(m: Message):
@@ -303,11 +309,12 @@ async def cb_quality(cq: CallbackQuery, bot: Bot):
         _, token, q = cq.data.split(":")
     except ValueError:
         return await cq.answer()
-    entry = PENDING.get(token)
-    if not entry or not (q in ("best", "mp3") or q.isdigit()):
+    url = await db.link_get(token)
+    log.info("quality button: user=%s token=%s q=%s found=%s", cq.from_user.id, token, q, bool(url))
+    if not url or not (q in ("best", "mp3") or q.isdigit()):
         return await cq.answer(t(lang, "expired"), show_alert=True)
-    await cq.answer()
-    await run_download(bot, cq.message, entry[0], q, lang, cq.from_user.id)
+    await cq.answer(t(lang, "downloading"))
+    await run_download(bot, cq.message, url, q, lang, cq.from_user.id)
 
 
 @router.callback_query(F.data.startswith("mx:"))
